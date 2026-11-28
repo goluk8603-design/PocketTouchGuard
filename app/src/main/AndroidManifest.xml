@@ -1,31 +1,32 @@
-&lt;?xml version="1.0" encoding="utf-8"?&gt;
-&lt;manifest xmlns:android="http://schemas.android.com/apk/res/android"&gt;
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    &lt;uses-permission android:name="android.permission.READ_PHONE_STATE" /&gt;
-    &lt;uses-permission android:name="android.permission.FOREGROUND_SERVICE" /&gt;
-    &lt;uses-permission android:name="android.permission.POST_NOTIFICATIONS" /&gt;
-    &lt;uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" /&gt;
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
-    &lt;application
+    <application
         android:allowBackup="true"
         android:label="PocketTouchGuard"
-        android:theme="@style/Theme.AppCompat.Light"&gt;
+        android:icon="@android:drawable/ic_lock_lock"
+        android:theme="@style/Theme.AppCompat.Light.DarkActionBar">
 
-        &lt;activity
+        <activity
             android:name=".MainActivity"
-            android:exported="true"&gt;
-            &lt;intent-filter&gt;
-                &lt;action android:name="android.intent.action.MAIN" /&gt;
-                &lt;category android:name="android.intent.category.LAUNCHER" /&gt;
-            &lt;/intent-filter&gt;
-        &lt;/activity&gt;
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
 
-        &lt;service
+        <service
             android:name=".CallGuardService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="phoneCall" /&gt;
+            android:foregroundServiceType="phoneCall" />
 
-    &lt;/application&gt;
+    </application>
 
-&lt;/manifest&gt;
+</manifest>

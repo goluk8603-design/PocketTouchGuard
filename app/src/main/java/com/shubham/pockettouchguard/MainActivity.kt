@@ -1,7 +1,6 @@
 package com.shubham.pockettouchguard
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -19,34 +18,47 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val PERMISSION_REQUEST_CODE = 1001
+        private const val OVERLAY_REQUEST_CODE = 1002
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        val tvInfo = findViewById(android.R.id.text1)
-        val btnStart = findViewById&lt;Button&gt;(android.R.id.button1)
+        val tvInfo = findViewById<TextView>(R.id.tvInfo)
+        val btnStart = findViewById<Button>(R.id.btnStart)
+        val btnStop = findViewById<Button>(R.id.btnStop)
 
-        tvInfo.text = "PocketTouchGuard\n\nThis app monitors incoming calls and displays a full-screen overlay to block touch input.\n\nRequired permissions:\n- READ_PHONE_STATE\n- FOREGROUND_SERVICE\n- POST_NOTIFICATIONS\n- SYSTEM_ALERT_WINDOW (Display over other apps)\n\nTap START to grant permissions and begin call monitoring."
+        tvInfo.text = "PocketTouchGuard\n\n" +
+            "Call ke dauran screen par overlay dikhata hai taaki jeb mein galti se touch na ho.\n\n" +
+            "Zaroori permissions:\n" +
+            "- READ_PHONE_STATE\n" +
+            "- POST_NOTIFICATIONS\n" +
+            "- Display over other apps\n\n" +
+            "Unlock: overlay ko 2 second dabaakar rakhein.\n\n" +
+            "START dabaakar permissions dein aur monitoring shuru karein."
 
-        btnStart.text = "START"
-        btnStart.setOnClickListener {
-            requestPermissions()
+        btnStart.setOnClickListener { requestNeededPermissions() }
+        btnStop.setOnClickListener {
+            stopService(Intent(this, CallGuardService::class.java))
+            Toast.makeText(this, "CallGuard service band ho gayi.", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun requestPermissions() {
-        val permissionsToRequest = mutableListOf&lt;String&gt;()
+    private fun requestNeededPermissions() {
+        val permissionsToRequest = mutableListOf<String>()
 
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
             permissionsToRequest.add(Manifest.permission.READ_PHONE_STATE)
         }
 
-        if (Build.VERSION.SDK_INT &gt;= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                permissionsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
-            }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            permissionsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
         }
 
         if (permissionsToRequest.isNotEmpty()) {
@@ -66,7 +78,8 @@ class MainActivity : AppCompatActivity() {
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:$packageName")
             )
-            startActivityForResult(intent, PERMISSION_REQUEST_CODE)
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, OVERLAY_REQUEST_CODE)
         } else {
             startCallGuardService()
         }
@@ -74,43 +87,46 @@ class MainActivity : AppCompatActivity() {
 
     override fun onRequestPermissionsResult(
         requestCode: Int,
-        permissions: Array&lt;out String&gt;,
+        permissions: Array<out String>,
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == PERMISSION_REQUEST_CODE) {
-            var allGranted = true
-            for (result in grantResults) {
-                if (result != PackageManager.PERMISSION_GRANTED) {
-                    allGranted = false
-                    break
-                }
-            }
-            if (allGranted) {
+            val phoneGranted = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.READ_PHONE_STATE
+            ) == PackageManager.PERMISSION_GRANTED
+            if (phoneGranted) {
                 checkOverlayPermission()
             } else {
-                Toast.makeText(this, "All permissions are required to function.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Phone permission zaroori hai.", Toast.LENGTH_LONG).show()
             }
         }
     }
 
+    @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == PERMISSION_REQUEST_CODE) {
+        if (requestCode == OVERLAY_REQUEST_CODE) {
             if (Settings.canDrawOverlays(this)) {
                 startCallGuardService()
             } else {
-                Toast.makeText(this, "Overlay permission is required.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Overlay permission zaroori hai.", Toast.LENGTH_LONG).show()
             }
         }
     }
 
     private fun startCallGuardService() {
-        if (Build.VERSION.SDK_INT &gt;= Build.VERSION_CODES.O) {
-            startForegroundService(Intent(this, CallGuardService::class.java))
+        val intent = Intent(this, CallGuardService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
         } else {
-            startService(Intent(this, CallGuardService::class.java))
+            startService(intent)
         }
-        Toast.makeText(this, "CallGuard service started. Overlay will appear on calls.", Toast.LENGTH_LONG).show()
+        Toast.makeText(
+            this,
+            "CallGuard chalu. Call ke dauran overlay dikhega.",
+            Toast.LENGTH_LONG
+        ).show()
     }
 }
