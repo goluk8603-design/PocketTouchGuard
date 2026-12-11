@@ -322,7 +322,6 @@ class PocketGuardService : Service(), SensorEventListener {
         try {
             windowManager.addView(container, params)
             overlayView = container
-            PocketAccessibilityService.instance?.onOverlayShown()
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -336,7 +335,6 @@ class PocketGuardService : Service(), SensorEventListener {
                 e.printStackTrace()
             }
             overlayView = null
-            PocketAccessibilityService.instance?.onOverlayHidden()
         }
     }
 
