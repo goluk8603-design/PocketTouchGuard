@@ -58,7 +58,7 @@ class PocketGuardService : Service(), SensorEventListener {
             if (!powerManager.isInteractive) {
                 return@Runnable
             }
-            if (remoteSettings.turnScreenOffInPocket) {
+            if (remoteSettings.enabled) {
                 val locked = PocketAccessibilityService.lockScreenNow()
                 if (locked) {
                     removeOverlay()
@@ -117,12 +117,11 @@ class PocketGuardService : Service(), SensorEventListener {
     }
 
     private fun refreshRemoteConfig() {
-        Thread {
-            val fetched = RemoteConfigManager.fetchSettings()
+        RemoteConfigManager.fetchSettings { fetched ->
             handler.post {
                 remoteSettings = fetched
             }
-        }.start()
+        }
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -201,37 +200,34 @@ class PocketGuardService : Service(), SensorEventListener {
 
         layout.setOnClickListener {
             tapCount++
-            val required = remoteSettings.unlockTapCount.coerceAtLeast(1)
-            val left = required - tapCount
-            if (left <= 0) {
+            val needed = remoteSettings.unlockTapCount.coerceAtLeast(1)
+            if (tapCount >= needed) {
                 removeOverlay()
             } else {
-                textView.text = if (remoteSettings.noticeMessage.isNotBlank()) {
-                    "Pocket Touch Guard Active\n${remoteSettings.noticeMessage}\nTap $left more time(s) to unlock"
-                } else {
-                    "Pocket Touch Guard Active\nTap $left more time(s) to unlock"
-                }
+                textView.text = "Pocket Touch Guard Active\nTap ${needed - tapCount} more times to unlock"
             }
+        }
+
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
         }
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            else
-                WindowManager.LayoutParams.TYPE_PHONE,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_FULLSCREEN,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             PixelFormat.TRANSLUCENT
         )
 
-        overlayView = layout
         try {
-            windowManager.addView(overlayView, params)
+            windowManager.addView(layout, params)
+            overlayView = layout
         } catch (_: Exception) {
-            overlayView = null
         }
     }
 
@@ -260,12 +256,13 @@ class PocketGuardService : Service(), SensorEventListener {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, channelId)
         } else {
+            @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
 
         return builder
-            .setContentTitle("PocketTouchGuard Active")
-            .setContentText("Monitoring pocket state")
+            .setContentTitle("Pocket Touch Guard Active")
+            .setContentText("Monitoring pocket state to prevent accidental touches")
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .build()
     }
@@ -273,12 +270,12 @@ class PocketGuardService : Service(), SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
     override fun onDestroy() {
-        super.onDestroy()
         isRunning = false
         handler.removeCallbacks(lockRunnable)
         handler.removeCallbacks(configRefreshRunnable)
         sensorManager.unregisterListener(this)
         removeOverlay()
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
