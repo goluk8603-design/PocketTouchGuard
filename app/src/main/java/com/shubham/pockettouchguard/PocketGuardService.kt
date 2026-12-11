@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.Sensor
@@ -16,174 +17,266 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.core.app.NotificationCompat
+import kotlin.math.abs
 
 class PocketGuardService : Service(), SensorEventListener {
 
     private lateinit var sensorManager: SensorManager
     private var proximitySensor: Sensor? = null
+    private var lightSensor: Sensor? = null
+    private var accelSensor: Sensor? = null
+
     private lateinit var windowManager: WindowManager
+    private lateinit var powerManager: PowerManager
     private var overlayView: View? = null
 
     private val handler = Handler(Looper.getMainLooper())
-    private var remoteSettings = RemoteSettings()
+    private var isInPocket = false
     private var tapCount = 0
-    private var isNear = false
+
+    private var proximityNear = false
+    private var isDark = false
+    private var isPocketOrientation = false
+
+    @Volatile
+    private var remoteSettings = RemoteSettings()
+
+    companion object {
+        @Volatile
+        var isRunning = false
+    }
 
     private val lockRunnable = Runnable {
-        if (isNear && remoteSettings.enabled && !CallStateReceiver.isCallActive) {
+        if (isInPocket && remoteSettings.enabled && !CallStateReceiver.isCallActive) {
+            if (!powerManager.isInteractive) {
+                return@Runnable
+            }
+            if (remoteSettings.turnScreenOffInPocket) {
+                val locked = PocketAccessibilityService.lockScreenNow()
+                if (locked) {
+                    removeOverlay()
+                    return@Runnable
+                }
+            }
             showOverlay()
         }
     }
 
     private val configRefreshRunnable = object : Runnable {
         override fun run() {
-            RemoteConfigManager.fetchSettings { settings ->
-                handler.post {
-                    remoteSettings = settings
-                    if (!settings.enabled) {
-                        removeOverlay()
-                    }
-                }
-            }
-            handler.postDelayed(this, 30_000L)
+            refreshRemoteConfig()
+            handler.postDelayed(this, 15_000L)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
-        startForeground(101, buildNotification())
+        isRunning = true
 
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                1001,
+                buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(1001, buildNotification())
+        }
+
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         proximitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY)
+        lightSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT)
+        accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+
         proximitySensor?.let {
             sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
+        lightSensor?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+        accelSensor?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
 
-        handler.post(configRefreshRunnable)
+        refreshRemoteConfig()
+        handler.postDelayed(configRefreshRunnable, 15_000L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         return START_STICKY
     }
 
-    override fun onSensorChanged(event: SensorEvent?) {
-        if (event?.sensor?.type != Sensor.TYPE_PROXIMITY) return
-        val maxRange = proximitySensor?.maximumRange ?: 5f
-        val nearNow = event.values[0] < maxRange
-
-        if (nearNow && !isNear) {
-            isNear = true
-            handler.removeCallbacks(lockRunnable)
-            if (remoteSettings.enabled && !CallStateReceiver.isCallActive) {
-                handler.postDelayed(lockRunnable, remoteSettings.lockDelayMs)
+    private fun refreshRemoteConfig() {
+        Thread {
+            val fetched = RemoteConfigManager.fetchSettings()
+            handler.post {
+                remoteSettings = fetched
             }
-        } else if (!nearNow && isNear) {
-            isNear = false
+        }.start()
+    }
+
+    override fun onSensorChanged(event: SensorEvent?) {
+        event ?: return
+
+        when (event.sensor.type) {
+            Sensor.TYPE_PROXIMITY -> {
+                val maxRange = proximitySensor?.maximumRange ?: 5f
+                proximityNear = event.values[0] < maxRange
+            }
+            Sensor.TYPE_LIGHT -> {
+                val lux = event.values[0]
+                isDark = lux <= 5.0f
+            }
+            Sensor.TYPE_ACCELEROMETER -> {
+                val az = event.values[2]
+                isPocketOrientation = abs(az) < 8.0f
+            }
+            else -> return
+        }
+
+        evaluatePocketState()
+    }
+
+    private fun evaluatePocketState() {
+        if (!remoteSettings.enabled || CallStateReceiver.isCallActive) {
+            isInPocket = false
+            handler.removeCallbacks(lockRunnable)
+            removeOverlay()
+            return
+        }
+
+        val fallbackPocket = (lightSensor != null && accelSensor != null && isDark && isPocketOrientation) ||
+            (lightSensor != null && accelSensor == null && isDark)
+
+        val inPocketNow = proximityNear || fallbackPocket
+
+        if (inPocketNow) {
+            if (!isInPocket) {
+                isInPocket = true
+                handler.removeCallbacks(lockRunnable)
+                handler.postDelayed(lockRunnable, remoteSettings.lockDelayMs.coerceAtLeast(250L))
+            }
+        } else {
+            isInPocket = false
             handler.removeCallbacks(lockRunnable)
             removeOverlay()
         }
     }
 
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-
     private fun showOverlay() {
-        if (overlayView != null || !Settings.canDrawOverlays(this)) return
+        if (overlayView != null) return
+        if (!Settings.canDrawOverlays(this)) return
 
         tapCount = 0
-        val container = LinearLayout(this).apply {
+
+        val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.argb(235, 10, 14, 23))
+            setBackgroundColor(Color.parseColor("#E6000000"))
             setPadding(48, 48, 48, 48)
         }
 
-        val titleView = TextView(this).apply {
-            text = "Pocket Touch Guard Active"
-            setTextColor(Color.WHITE)
-            textSize = 20f
-            gravity = Gravity.CENTER
-        }
-
-        val subtitleView = TextView(this).apply {
-            val extra = if (remoteSettings.noticeMessage.isNotBlank()) {
-                "\n\n${remoteSettings.noticeMessage}"
+        val textView = TextView(this).apply {
+            text = if (remoteSettings.noticeMessage.isNotBlank()) {
+                "Pocket Touch Guard Active\n${remoteSettings.noticeMessage}\nTap ${remoteSettings.unlockTapCount} times to unlock"
             } else {
-                ""
+                "Pocket Touch Guard Active\nTap ${remoteSettings.unlockTapCount} times to unlock"
             }
-            text = "Tap ${remoteSettings.unlockTapCount} times to unlock$extra"
-            setTextColor(Color.LTGRAY)
-            textSize = 14f
+            setTextColor(Color.WHITE)
+            textSize = 18f
             gravity = Gravity.CENTER
-            setPadding(0, 24, 0, 0)
         }
 
-        container.addView(titleView)
-        container.addView(subtitleView)
+        layout.addView(textView)
 
-        container.setOnClickListener {
+        layout.setOnClickListener {
             tapCount++
-            if (tapCount >= remoteSettings.unlockTapCount) {
+            val required = remoteSettings.unlockTapCount.coerceAtLeast(1)
+            val left = required - tapCount
+            if (left <= 0) {
                 removeOverlay()
+            } else {
+                textView.text = if (remoteSettings.noticeMessage.isNotBlank()) {
+                    "Pocket Touch Guard Active\n${remoteSettings.noticeMessage}\nTap $left more time(s) to unlock"
+                } else {
+                    "Pocket Touch Guard Active\nTap $left more time(s) to unlock"
+                }
             }
         }
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else
+                WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_FULLSCREEN,
             PixelFormat.TRANSLUCENT
         )
 
-        overlayView = container
-        windowManager.addView(container, params)
+        overlayView = layout
+        try {
+            windowManager.addView(overlayView, params)
+        } catch (_: Exception) {
+            overlayView = null
+        }
     }
 
     private fun removeOverlay() {
-        overlayView?.let { view ->
+        overlayView?.let {
             try {
-                windowManager.removeView(view)
+                windowManager.removeView(it)
             } catch (_: Exception) {
             }
             overlayView = null
         }
-        tapCount = 0
     }
 
-    private fun createNotificationChannel() {
+    private fun buildNotification(): Notification {
+        val channelId = "pocket_guard_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
-                "pocket_guard_channel",
-                "PocketTouchGuard Service",
+                channelId,
+                "Pocket Touch Guard",
                 NotificationManager.IMPORTANCE_LOW
             )
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(channel)
         }
-    }
 
-    private fun buildNotification(): Notification {
-        return NotificationCompat.Builder(this, "pocket_guard_channel")
-            .setContentTitle("PocketTouchGuard")
-            .setContentText("Pocket protection is active")
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, channelId)
+        } else {
+            Notification.Builder(this)
+        }
+
+        return builder
+            .setContentTitle("PocketTouchGuard Active")
+            .setContentText("Monitoring pocket state")
             .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setOngoing(true)
             .build()
     }
 
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
     override fun onDestroy() {
         super.onDestroy()
-        handler.removeCallbacksAndMessages(null)
+        isRunning = false
+        handler.removeCallbacks(lockRunnable)
+        handler.removeCallbacks(configRefreshRunnable)
         sensorManager.unregisterListener(this)
         removeOverlay()
     }
