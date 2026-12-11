@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name">PocketTouchGuard</string>
+    <string name="accessibility_service_label">PocketTouchGuard</string>
     <string name="accessibility_service_description">Allows PocketTouchGuard to lock the screen when placed in a pocket.</string>
 </resources>
